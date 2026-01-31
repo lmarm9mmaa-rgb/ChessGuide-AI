@@ -1,0 +1,1146 @@
+# Todo
+- #12: Add play against AI bots with difficulty levelsimport { BrowserRouter as Router, Routes, Route } from "react-router";
+import HomePage from "@/react-app/pages/Home";
+import PuzzlesPage from "@/react-app/pages/Puzzles";
+import LessonsPage from "@/react-app/pages/Lessons";
+import StatsPage from "@/react-app/pages/Stats";
+import PlayBotsPage from "@/react-app/pages/PlayBots";
+
+export default function App() {
+  return (
+    <Router>
+      <Routes>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/puzzles" element={<PuzzlesPage />} />
+        <Route path="/lessons" element={<LessonsPage />} />
+        <Route path="/stats" element={<StatsPage />} />
+        <Route path="/play-bots" element={<PlayBotsPage />} />
+      </Routes>
+    </Router>
+  );
+}
+import AnalysisPanel from '@/react-app/components/AnalysisPanel';
+import UploadSection from '@/react-app/components/UploadSection';
+import ShareButtons from '@/react-app/components/ShareButtons';
+import { Upload, TrendingUp, BookOpen, Loader2, Brain, BarChart, Bot } from 'lucide-react';
+import { Link } from 'react-router';
+import { useStockfish } from '@/react-app/hooks/useStockfish';
+import { classifyMove, calculateAccuracy } from '@/react-app/utils/moveClassifier';
+
+interface AnalyzedMove {
+  number: number;
+  white: string;
+  black: string;
+  whiteEval: number;
+  blackEval: number;
+  whiteType: string;
+  blackType: string;
+  whiteAccuracy: number;
+  blackAccuracy: number;
+  whiteFen: string;
+  blackFen: string;
+}
+
+export default function HomePage() {
+  const [currentPosition, setCurrentPosition] = useState<string>('start');
+  const [selectedMove, setSelectedMove] = useState<number | null>(null);
+  const [showUpload, setShowUpload] = useState(false);
+  const [analyzedMoves, setAnalyzedMoves] = useState<AnalyzedMove[]>([]);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState(0);
+  const [positionHistory, setPositionHistory] = useState<string[]>([]);
+  
+  const { isReady: stockfishReady, analyzePosition } = useStockfish();
+
+  const handleMoveSelect = (moveNumber: number | null) => {
+    setSelectedMove(moveNumber);
+    
+    if (moveNumber === null) {
+      setCurrentPosition('start');
+      return;
+    }
+
+    // Calculate which position to show based on move number
+    const moveIndex = (moveNumber - 1) * 2;
+    const move = analyzedMoves.find(m => m.number === moveNumber);
+    if (!move) return;
+
+    // Show position after black's move if it exists, otherwise after white's move
+    if (move.black && positionHistory[moveIndex + 1]) {
+      setCurrentPosition(positionHistory[moveIndex + 1]);
+    } else if (positionHistory[moveIndex]) {
+      setCurrentPosition(positionHistory[moveIndex]);
+    }
+  };
+
+  const analyzeWithStockfish = async (pgnOrFen: string) => {
+    if (!stockfishReady) {
+      alert('محرك Stockfish لا يزال يتم تحميله. يرجى الانتظار قليلاً.');
+      return;
+    }
+
+    setIsAnalyzing(true);
+    setAnalysisProgress(0);
+
+    try {
+      const tempGame = new Chess();
+      
+      // Load the game
+      if (pgnOrFen.includes('[') || pgnOrFen.includes('1.')) {
+        tempGame.loadPgn(pgnOrFen);
+      } else {
+        tempGame.load(pgnOrFen);
+      }
+
+      // Get all moves
+      const history = tempGame.history({ verbose: true });
+      const moves: AnalyzedMove[] = [];
+      const positions: string[] = [];
+      
+      // Create a new game to replay moves and capture positions
+      const replayGame = new Chess();
+      positions.push(replayGame.fen());
+
+      // Analyze starting position
+      let previousEval = 0;
+      try {
+        const startAnalysis = await analyzePosition(replayGame.fen(), 12);
+        previousEval = startAnalysis.evaluation;
+      } catch (err) {
+        console.error('Error analyzing starting position:', err);
+      }
+
+      // Analyze each move
+      for (let i = 0; i < history.length; i++) {
+        const move = history[i];
+        const beforeFen = replayGame.fen();
+        
+        // Get best move before playing the move
+        let bestMove = '';
+        try {
+          const analysis = await analyzePosition(beforeFen, 12);
+          bestMove = analysis.bestMove;
+        } catch (err) {
+          console.error('Error getting best move:', err);
+        }
+
+        // Play the move
+        replayGame.move(move);
+        const afterFen = replayGame.fen();
+        positions.push(afterFen);
+        
+        // Analyze the position after the move
+        let currentEval = 0;
+        try {
+          const analysis = await analyzePosition(afterFen, 12);
+          currentEval = analysis.evaluation;
+        } catch (err) {
+          console.error('Error analyzing position:', err);
+        }
+
+        const moveNumber = Math.floor(i / 2) + 1;
+        const isWhite = i % 2 === 0;
+        
+        // Calculate evaluation drop (from the player's perspective)
+        const evalDrop = isWhite ? (previousEval - currentEval) : (currentEval - previousEval);
+        
+        // Classify the move
+        const moveType = classifyMove(
+          moveNumber,
+          currentEval,
+          previousEval,
+          bestMove,
+          move.san,
+          isWhite
+        );
+        
+        // Calculate accuracy
+        const accuracy = calculateAccuracy(Math.abs(evalDrop));
+        
+        if (isWhite) {
+          moves.push({
+            number: moveNumber,
+            white: move.san,
+            black: '',
+            whiteEval: currentEval,
+            blackEval: 0,
+            whiteType: moveType,
+            blackType: '',
+            whiteAccuracy: accuracy,
+            blackAccuracy: 0,
+            whiteFen: afterFen,
+            blackFen: '',
+          });
+        } else {
+          const lastMove = moves[moves.length - 1];
+          if (lastMove) {
+            lastMove.black = move.san;
+            lastMove.blackType = moveType;
+            lastMove.blackAccuracy = accuracy;
+            lastMove.blackEval = currentEval;
+            lastMove.blackFen = afterFen;
+          }
+        }
+        
+        previousEval = currentEval;
+        setAnalysisProgress(Math.floor(((i + 1) / history.length) * 100));
+      }
+
+      setPositionHistory(positions);
+      setAnalyzedMoves(moves);
+      setCurrentPosition(tempGame.fen());
+      setShowUpload(false);
+      setIsAnalyzing(false);
+
+      // Save game to database
+      try {
+        await fetch('/api/games/save', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pgn: pgnOrFen,
+            analyzedMoves: moves,
+          }),
+        });
+      } catch (err) {
+        console.error('Failed to save game:', err);
+      }
+    } catch (error) {
+      console.error('Error analyzing game:', error);
+      alert('خطأ في تحليل المباراة. تأكد من صحة الملف.');
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleGameLoaded = (pgnOrFen: string) => {
+    analyzeWithStockfish(pgnOrFen);
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
+      {/* Header */}
+      <header className="border-b border-slate-800 bg-slate-900/50 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 bg-gradient-to-br from-blue-500 to-purple-600 rounded-lg flex items-center justify-center shadow-lg shadow-blue-500/20">
+              <span className="text-2xl">♔</span>
+            </div>
+            <h1 className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">
+              ChessGuide AI
+            </h1>
+          </div>
+          <div className="flex items-center gap-4">
+            {!stockfishReady && (
+              <span className="text-sm text-slate-400 flex items-center gap-2">
+                <Loader2 className="animate-spin" size={14} />
+                جاري تحميل المحرك...
+              </span>
+            )}
+            <Link
+              to="/stats"
+              className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg transition-all duration-200 flex items-center gap-2 shadow-lg shadow-green-500/20"
+            >
+              <BarChart size={18} />
+              الإحصائيات
+            </Link>
+            <Link
+              to="/play-bots"
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg transition-all duration-200 flex items-center gap-2 shadow-lg shadow-purple-500/20"
+            >
+              <Bot size={18} />
+              البوتات
+            </Link>
+            <Link
+              to="/lessons"
+              className="px-4 py-2 bg-cyan-600 hover:bg-cyan-700 text-white rounded-lg transition-all duration-200 flex items-center gap-2 shadow-lg shadow-cyan-500/20"
+            >
+              <BookOpen size={18} />
+              الدروس
+            </Link>
+            <Link
+              to="/puzzles"
+              className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg transition-all duration-200 flex items-center gap-2 shadow-lg shadow-orange-500/20"
+            >
+              <Brain size={18} />
+              الألغاز
+            </Link>
+            <button
+              onClick={() => setShowUpload(!showUpload)}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-all duration-200 flex items-center gap-2 shadow-lg shadow-blue-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={isAnalyzing || !stockfishReady}
+            >
+              <Upload size={18} />
+              رفع مباراة
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Analysis Progress */}
+      {isAnalyzing && (
+        <div className="max-w-7xl mx-auto px-6 py-6">
+          <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-8 shadow-2xl">
+            <div className="flex items-center justify-center gap-4 mb-4">
+              <Loader2 className="animate-spin text-blue-400" size={32} />
+              <h3 className="text-2xl font-semibold text-white">جاري التحليل بواسطة Stockfish 17...</h3>
+            </div>
+            <div className="w-full bg-slate-800 rounded-full h-3 overflow-hidden">
+              <div 
+                className="h-full bg-gradient-to-r from-blue-500 to-purple-500 transition-all duration-300 ease-out"
+                style={{ width: `${analysisProgress}%` }}
+              />
+            </div>
+            <p className="text-center mt-3 text-slate-400 text-lg">{analysisProgress}%</p>
+          </div>
+        </div>
+      )}
+
+      {/* Upload Section */}
+      {showUpload && !isAnalyzing && (
+        <div className="max-w-7xl mx-auto px-6 py-6">
+          <UploadSection 
+            onClose={() => setShowUpload(false)} 
+            onGameLoaded={handleGameLoaded}
+          />
+        </div>
+      )}
+
+      {/* Main Content */}
+      {analyzedMoves.length > 0 && !isAnalyzing && (
+        <div className="max-w-7xl mx-auto px-6 py-8">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Left Column - Board */}
+            <div className="lg:col-span-2 space-y-6">
+              <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-6 shadow-2xl">
+                <ChessBoard position={currentPosition} />
+              </div>
+
+              {/* Move List */}
+              <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-6 shadow-2xl">
+                <div className="flex items-center gap-2 mb-4">
+                  <BookOpen className="text-blue-400" size={20} />
+                  <h2 className="text-xl font-semibold text-white">قائمة الحركات</h2>
+                </div>
+                <MoveList moves={analyzedMoves} selectedMove={selectedMove} onSelectMove={handleMoveSelect} />
+              </div>
+            </div>
+
+            {/* Right Column - Analysis */}
+            <div className="space-y-6">
+              <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-6 shadow-2xl">
+                <div className="flex items-center gap-2 mb-4">
+                  <TrendingUp className="text-purple-400" size={20} />
+                  <h2 className="text-xl font-semibold text-white">التحليل</h2>
+                </div>
+                <AnalysisPanel selectedMove={selectedMove} moves={analyzedMoves} />
+              </div>
+
+              {/* Share Buttons */}
+              <ShareButtons 
+                stats={{
+                  totalMoves: analyzedMoves.length,
+                  accuracy: Math.round(analyzedMoves.reduce((sum, m) => {
+                    let count = 0;
+                    let total = 0;
+                    if (m.white) { total += m.whiteAccuracy; count++; }
+                    if (m.black) { total += m.blackAccuracy; count++; }
+                    return sum + (count > 0 ? total / count : 0);
+                  }, 0) / analyzedMoves.length),
+                  brilliant: analyzedMoves.filter(m => m.whiteType === 'brilliant' || m.blackType === 'brilliant').length,
+                  mistakes: analyzedMoves.filter(m => m.whiteType === 'mistake' || m.blackType === 'mistake').length,
+                  blunders: analyzedMoves.filter(m => m.whiteType === 'blunder' || m.blackType === 'blunder').length
+                }}
+              />
+
+              {/* Game Stats */}
+              <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-6 shadow-2xl">
+                <h3 className="text-lg font-semibold text-white mb-4">إحصائيات المباراة</h3>
+                <div className="space-y-3">
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400">عدد الحركات</span>
+                    <span className="text-white font-semibold text-lg">{analyzedMoves.length}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400">المحرك</span>
+                    <span className="text-emerald-400 font-semibold text-sm">Stockfish 17 Lite</span>
+                  </div>
+                  {analyzedMoves.length > 0 && (
+                    <>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">متوسط الدقة</span>
+                        <span className="text-white font-semibold text-lg">
+                          {Math.round(analyzedMoves.reduce((sum, m) => {
+                            let count = 0;
+                            let total = 0;
+                            if (m.white) { total += m.whiteAccuracy; count++; }
+                            if (m.black) { total += m.blackAccuracy; count++; }
+                            return sum + (count > 0 ? total / count : 0);
+                          }, 0) / analyzedMoves.length)}%
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">حركات كتابية</span>
+                        <span className="text-blue-400 font-semibold text-lg">
+                          {analyzedMoves.filter(m => m.whiteType === 'book' || m.blackType === 'book').length}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">حركات جيدة</span>
+                        <span className="text-green-400 font-semibold text-lg">
+                          {analyzedMoves.filter(m => m.whiteType === 'good' || m.blackType === 'good').length}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">حركات بارعة</span>
+                        <span className="text-cyan-400 font-semibold text-lg">
+                          {analyzedMoves.filter(m => m.whiteType === 'brilliant' || m.blackType === 'brilliant').length}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">أخطاء</span>
+                        <span className="text-orange-400 font-semibold text-lg">
+                          {analyzedMoves.filter(m => m.whiteType === 'mistake' || m.blackType === 'mistake').length}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center">
+                        <span className="text-slate-400">أخطاء كبيرة</span>
+                        <span className="text-red-400 font-semibold text-lg">
+                          {analyzedMoves.filter(m => m.whiteType === 'blunder' || m.blackType === 'blunder').length}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Welcome Screen */}
+      {analyzedMoves.length === 0 && !isAnalyzing && (
+        <div className="max-w-4xl mx-auto px-6 py-20">
+          <div className="text-center space-y-6">
+            <div className="w-24 h-24 mx-auto bg-gradient-to-br from-blue-500 to-purple-600 rounded-3xl flex items-center justify-center shadow-2xl shadow-blue-500/30">
+              <span className="text-6xl">♔</span>
+            </div>
+            <h2 className="text-4xl font-bold text-white">مرحبًا بك في ChessGuide AI</h2>
+            <p className="text-xl text-slate-400 max-w-2xl mx-auto">
+              محرك تحليل الشطرنج الأكثر ذكاءً وشمولاً. قم برفع مباراتك للحصول على تحليل تفصيلي لكل حركة باستخدام Stockfish 17
+            </p>
+            <button
+              onClick={() => setShowUpload(true)}
+              className="px-8 py-4 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white text-lg font-semibold rounded-xl transition-all duration-200 flex items-center gap-3 mx-auto shadow-xl shadow-blue-500/30 disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={!stockfishReady}
+            >
+              <Upload size={24} />
+              {stockfishReady ? 'ابدأ الآن' : 'جاري التحميل...'}
+            </button>
+            
+            <div className="grid md:grid-cols-3 gap-6 mt-12">
+              <div className="bg-slate-900/50 backdrop-blur-xl rounded-xl border border-slate-800 p-6">
+                <div className="text-4xl mb-3">🎯</div>
+                <h3 className="text-white font-semibold mb-2">تحليل دقيق</h3>
+                <p className="text-slate-400 text-sm">تحليل كل حركة باستخدام Stockfish 17 مع حساب الدقة</p>
+              </div>
+              <div className="bg-slate-900/50 backdrop-blur-xl rounded-xl border border-slate-800 p-6">
+                <div className="text-4xl mb-3">⭐</div>
+                <h3 className="text-white font-semibold mb-2">تصنيف الحركات</h3>
+                <p className="text-slate-400 text-sm">تعرف على الحركات البارعة والأخطاء والحركات الكتابية</p>
+              </div>
+              <div className="bg-slate-900/50 backdrop-blur-xl rounded-xl border border-slate-800 p-6">
+                <div className="text-4xl mb-3">📊</div>
+                <h3 className="text-white font-semibold mb-2">إحصائيات شاملة</h3>
+                <p className="text-slate-400 text-sm">احصل على تقرير كامل عن أدائك ومستوى لعبك</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+import { useState, useCallback } from 'react';
+import { Home, Bot, Zap, Target, Brain, Cpu } from 'lucide-react';
+import { Link } from 'react-router';
+import { Chess } from 'chess.js';
+import ChessBoard from '../components/ChessBoard';
+import { useStockfish } from '../hooks/useStockfish';
+
+type Difficulty = 'beginner' | 'intermediate' | 'advanced' | 'expert' | 'master';
+
+const difficulties: Record<Difficulty, { name: string; depth: number; icon: typeof Zap; color: string; description: string }> = {
+  beginner: {
+    name: 'مبتدئ',
+    depth: 1,
+    icon: Target,
+    color: 'green',
+    description: 'للاعبين الجدد - يرتكب أخطاء بسيطة'
+  },
+  intermediate: {
+    name: 'متوسط',
+    depth: 5,
+    icon: Bot,
+    color: 'blue',
+    description: 'لاعب متوسط - تحدي معتدل'
+  },
+  advanced: {
+    name: 'متقدم',
+    depth: 10,
+    icon: Brain,
+    color: 'purple',
+    description: 'لاعب قوي - يتطلب تفكير استراتيجي'
+  },
+  expert: {
+    name: 'خبير',
+    depth: 15,
+    icon: Cpu,
+    color: 'orange',
+    description: 'لاعب محترف - تحدي صعب'
+  },
+  master: {
+    name: 'استاذ',
+    depth: 20,
+    icon: Zap,
+    color: 'red',
+    description: 'Stockfish 17 بكامل قوته - شبه مستحيل'
+  }
+};
+
+export default function PlayBots() {
+  const [selectedDifficulty, setSelectedDifficulty] = useState<Difficulty | null>(null);
+  const [game] = useState(new Chess());
+  const [position, setPosition] = useState(game.fen());
+  const [isPlayerTurn, setIsPlayerTurn] = useState(true);
+  const [gameStarted, setGameStarted] = useState(false);
+  const [moveHistory, setMoveHistory] = useState<string[]>([]);
+  const [gameResult, setGameResult] = useState<string | null>(null);
+  
+  const { analyzePosition, isReady } = useStockfish();
+
+  const makeBotMove = useCallback(async (currentDifficulty: Difficulty) => {
+    if (!isReady || !gameStarted) return;
+
+    const depth = difficulties[currentDifficulty].depth;
+    const result = await analyzePosition(game.fen(), depth);
+
+    if (result && result.bestMove) {
+      try {
+        const move = game.move({
+          from: result.bestMove.substring(0, 2),
+          to: result.bestMove.substring(2, 4),
+          promotion: result.bestMove.length > 4 ? result.bestMove[4] : undefined
+        });
+
+        if (move) {
+          setPosition(game.fen());
+          setMoveHistory(prev => [...prev, move.san]);
+          setIsPlayerTurn(true);
+
+          if (game.isGameOver()) {
+            if (game.isCheckmate()) {
+              setGameResult('البوت فاز! حاول مرة أخرى');
+            } else if (game.isDraw()) {
+              setGameResult('تعادل!');
+            }
+          }
+        }
+      } catch (error) {
+        console.error('Bot move error:', error);
+      }
+    }
+  }, [game, gameStarted, isReady, analyzePosition]);
+
+  const handleMove = useCallback((sourceSquare: string, targetSquare: string | null) => {
+    if (!gameStarted || !isPlayerTurn || !targetSquare || gameResult) return false;
+
+    try {
+      const move = game.move({
+        from: sourceSquare,
+        to: targetSquare,
+        promotion: 'q'
+      });
+
+      if (move) {
+        setPosition(game.fen());
+        setMoveHistory(prev => [...prev, move.san]);
+        setIsPlayerTurn(false);
+
+        if (game.isGameOver()) {
+          if (game.isCheckmate()) {
+            setGameResult('تهانينا! لقد فزت!');
+          } else if (game.isDraw()) {
+            setGameResult('تعادل!');
+          }
+        } else if (selectedDifficulty) {
+          setTimeout(() => makeBotMove(selectedDifficulty), 500);
+        }
+
+        return true;
+      }
+    } catch (error) {
+      return false;
+    }
+    return false;
+  }, [game, gameStarted, isPlayerTurn, gameResult, selectedDifficulty, makeBotMove]);
+
+  const startGame = (difficulty: Difficulty) => {
+    game.reset();
+    setSelectedDifficulty(difficulty);
+    setPosition(game.fen());
+    setIsPlayerTurn(true);
+    setGameStarted(true);
+    setMoveHistory([]);
+    setGameResult(null);
+  };
+
+  const resetGame = () => {
+    game.reset();
+    setPosition(game.fen());
+    setIsPlayerTurn(true);
+    setGameStarted(false);
+    setMoveHistory([]);
+    setGameResult(null);
+    setSelectedDifficulty(null);
+  };
+
+  if (!gameStarted || !selectedDifficulty) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
+        <header className="border-b border-slate-800 bg-slate-900/50 backdrop-blur-xl">
+          <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+            <div className="flex items-center gap-4">
+              <Link
+                to="/"
+                className="w-10 h-10 bg-slate-800 hover:bg-slate-700 rounded-lg flex items-center justify-center transition-all"
+              >
+                <Home size={20} className="text-slate-300" />
+              </Link>
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-gradient-to-br from-purple-500 to-pink-600 rounded-lg flex items-center justify-center shadow-lg shadow-purple-500/20">
+                  <Bot size={24} className="text-white" />
+                </div>
+                <h1 className="text-2xl font-bold bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">
+                  اللعب ضد البوتات
+                </h1>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div className="max-w-5xl mx-auto px-6 py-12">
+          <div className="text-center mb-12">
+            <h2 className="text-3xl font-bold text-white mb-4">اختر مستوى الصعوبة</h2>
+            <p className="text-slate-400">العب ضد Stockfish 17 بمستويات مختلفة</p>
+          </div>
+
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {(Object.entries(difficulties) as [Difficulty, typeof difficulties.beginner][]).map(([key, diff]) => {
+              const Icon = diff.icon;
+              return (
+                <button
+                  key={key}
+                  onClick={() => startGame(key)}
+                  disabled={!isReady}
+                  className={`bg-slate-900/50 backdrop-blur-xl rounded-2xl border-2 border-slate-800 p-8 shadow-2xl transition-all duration-300 hover:scale-105 hover:border-${diff.color}-500/50 disabled:opacity-50 disabled:cursor-not-allowed group`}
+                >
+                  <div className={`w-16 h-16 bg-${diff.color}-500/20 rounded-full flex items-center justify-center mx-auto mb-4 group-hover:bg-${diff.color}-500/30 transition-colors`}>
+                    <Icon className={`text-${diff.color}-400`} size={32} />
+                  </div>
+                  <h3 className="text-2xl font-bold text-white mb-2">{diff.name}</h3>
+                  <p className="text-slate-400 text-sm mb-4">{diff.description}</p>
+                  <div className="flex items-center justify-center gap-2 text-slate-500 text-xs">
+                    <Brain size={14} />
+                    <span>العمق: {diff.depth}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {!isReady && (
+            <div className="mt-8 p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg text-center">
+              <p className="text-yellow-400">جاري تحميل محرك الشطرنج...</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
+      <header className="border-b border-slate-800 bg-slate-900/50 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <button
+              onClick={resetGame}
+              className="w-10 h-10 bg-slate-800 hover:bg-slate-700 rounded-lg flex items-center justify-center transition-all"
+            >
+              <Home size={20} className="text-slate-300" />
+            </button>
+            <div className="flex items-center gap-3">
+              <div className={`w-10 h-10 bg-gradient-to-br from-${difficulties[selectedDifficulty].color}-500 to-${difficulties[selectedDifficulty].color}-600 rounded-lg flex items-center justify-center shadow-lg`}>
+                <Bot size={24} className="text-white" />
+              </div>
+              <h1 className="text-2xl font-bold text-white">
+                ضد البوت: {difficulties[selectedDifficulty].name}
+              </h1>
+            </div>
+          </div>
+          <button
+            onClick={resetGame}
+            className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-lg transition-all"
+          >
+            مباراة جديدة
+          </button>
+        </div>
+      </header>
+
+      <div className="max-w-7xl mx-auto px-6 py-8">
+        <div className="grid lg:grid-cols-3 gap-8">
+          <div className="lg:col-span-2">
+            <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-6 shadow-2xl">
+              {gameResult && (
+                <div className={`mb-4 p-4 rounded-lg border ${
+                  gameResult.includes('فزت') 
+                    ? 'bg-green-500/10 border-green-500/20' 
+                    : gameResult.includes('تعادل')
+                    ? 'bg-blue-500/10 border-blue-500/20'
+                    : 'bg-red-500/10 border-red-500/20'
+                }`}>
+                  <p className={`text-lg font-semibold text-center ${
+                    gameResult.includes('فزت') 
+                      ? 'text-green-400' 
+                      : gameResult.includes('تعادل')
+                      ? 'text-blue-400'
+                      : 'text-red-400'
+                  }`}>
+                    {gameResult}
+                  </p>
+                </div>
+              )}
+              <ChessBoard position={position} onMove={handleMove} />
+              <div className="mt-4 p-3 bg-slate-800/50 rounded-lg">
+                <p className="text-center text-white">
+                  {isPlayerTurn ? (
+                    <span className="text-green-400">دورك - أنت تلعب بالأبيض</span>
+                  ) : (
+                    <span className="text-yellow-400">البوت يفكر...</span>
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-6">
+            <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-6 shadow-2xl">
+              <h3 className="text-lg font-bold text-white mb-4">الحركات</h3>
+              <div className="max-h-96 overflow-y-auto">
+                {moveHistory.length === 0 ? (
+                  <p className="text-slate-500 text-center py-4">لم تبدأ المباراة بعد</p>
+                ) : (
+                  <div className="space-y-2">
+                    {moveHistory.map((move, index) => (
+                      <div
+                        key={index}
+                        className="flex items-center gap-3 p-2 bg-slate-800/50 rounded-lg"
+                      >
+                        <span className="text-slate-400 font-mono text-sm min-w-[2rem]">
+                          {Math.floor(index / 2) + 1}.
+                        </span>
+                        <span className="text-white font-medium">{move}</span>
+                        <span className={`ml-auto text-xs px-2 py-1 rounded ${
+                          index % 2 === 0 ? 'bg-white/10 text-white' : 'bg-slate-700 text-slate-300'
+                        }`}>
+                          {index % 2 === 0 ? 'أنت' : 'البوت'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border border-slate-800 p-6 shadow-2xl">
+              <h3 className="text-lg font-bold text-white mb-4">معلومات المباراة</h3>
+              <div className="space-y-3">
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-400">المستوى</span>
+                  <span className="text-white font-semibold">{difficulties[selectedDifficulty].name}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-400">عمق التحليل</span>
+                  <span className="text-white font-semibold">{difficulties[selectedDifficulty].depth}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-400">عدد الحركات</span>
+                  <span className="text-white font-semibold">{moveHistory.length}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, signInWithPopup, OAuthProvider } from 'firebase/auth';
+import { getDatabase, ref, set, onValue } from 'firebase/database';
+
+// إعدادات Firebase
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+  databaseURL: "https://YOUR_PROJECT_ID.firebaseio.com",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_PROJECT_ID.appspot.com",
+  messagingSenderId: "YOUR_SENDER_ID",
+  appId: "YOUR_APP_ID"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getDatabase();
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [gameId, setGameId] = useState(null);
+  const [gameState, setGameState] = useState(null);
+
+  // تسجيل الدخول باستخدام Google
+  const signInWithGoogle = () => {
+    const googleProvider = new GoogleAuthProvider();
+    signInWithPopup(auth, googleProvider)
+      .then((result) => {
+        setUser(result.user);
+        console.log("User signed in: ", result.user);
+      })
+      .catch((error) => {
+        console.error("Error signing in: ", error);
+      });
+  };
+
+  // تسجيل الدخول باستخدام Apple
+  const signInWithApple = () => {
+    const appleProvider = new OAuthProvider('apple.com');
+    signInWithPopup(auth, appleProvider)
+      .then((result) => {
+        setUser(result.user);
+        console.log("User signed in: ", result.user);
+      })
+      .catch((error) => {
+        console.error("Error signing in: ", error);
+      });
+  };
+
+  // تخزين حالة اللعبة
+  const saveGameState = (state) => {
+    if (gameId) {
+      set(ref(db, 'games/' + gameId), state);
+    }
+  };
+
+  // متابعة حالة اللعبة
+  useEffect(() => {
+    if (gameId) {
+      const gameRef = ref(db, 'games/' + gameId);
+      onValue(gameRef, (snapshot) => {
+        const data = snapshot.val();
+        setGameState(data);
+        console.log("Game state updated: ", data);
+      });
+    }
+  }, [gameId]);
+
+  // بدء لعبة جديدة
+  const startNewGame = () => {
+    const newGameId = "game_" + Date.now(); // يمكنك استخدام معرف فريد آخر
+    setGameId(newGameId);
+    const initialState = { moves: [], currentPlayer: 'white' }; // حالة اللعبة الأولية
+    saveGameState(initialState);
+  };
+
+  return (
+    <div>
+      <h1>Chess Game</h1>
+      {!user ? (
+        <div>
+          <button onClick={signInWithGoogle}>تسجيل الدخول باستخدام Google</button>
+          <button onClick={signInWithApple}>تسجيل الدخول باستخدام Apple</button>
+        </div>
+      ) : (
+        <div>
+          <h2>مرحبًا، {user.displayName}</h2>
+          <button onClick={startNewGame}>بدء لعبة جديدة</button>
+        </div>
+      )}
+      {gameState && (
+        <div>
+          <h3>حالة اللعبة:</h3>
+          <pre>{JSON.stringify(gameState, null, 2)}</pre>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App; name: AVX2 Compiler Matrix
+
+on:
+  workflow_call:
+
+jobs:
+  avx2-compiler-matrix:
+    name: avx2 (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc-10, comp: gcc, cxx: g++, image: "gcc:10" }
+          - { name: gcc-11, comp: gcc, cxx: g++, image: "gcc:11" }
+          - { name: gcc-12, comp: gcc, cxx: g++, image: "gcc:12" }
+          - { name: gcc-13, comp: gcc, cxx: g++, image: "gcc:13" }
+          - { name: gcc-14, comp: gcc, cxx: g++, image: "gcc:14" }
+          - { name: gcc-15, comp: gcc, cxx: g++, image: "gcc:15" }
+
+          # Using silkeh/clang for older versions
+          - { name: clang-10, comp: clang, cxx: clang++, image: "silkeh/clang:10", is_clang: true, ver: "10" }
+          - { name: clang-11, comp: clang, cxx: clang++, image: "silkeh/clang:11", is_clang: true, ver: "11" }
+          - { name: clang-12, comp: clang, cxx: clang++, image: "silkeh/clang:12", is_clang: true, ver: "12" }
+          - { name: clang-13, comp: clang, cxx: clang++, image: "silkeh/clang:13", is_clang: true, ver: "13" }
+          - { name: clang-14, comp: clang, cxx: clang++, image: "silkeh/clang:14", is_clang: true, ver: "14" }
+          - { name: clang-15, comp: clang, cxx: clang++, image: "silkeh/clang:15", is_clang: true, ver: "15" }
+          - { name: clang-16, comp: clang, cxx: clang++, image: "silkeh/clang:16", is_clang: true, ver: "16" }
+          - { name: clang-17, comp: clang, cxx: clang++, image: "silkeh/clang:17", is_clang: true, ver: "17" }
+
+          - { name: clang-18, comp: clang, cxx: clang++-18, image: "ubuntu:rolling", is_clang: true, ver: "18" }
+          - { name: clang-19, comp: clang, cxx: clang++-19, image: "ubuntu:rolling", is_clang: true, ver: "19" }
+          - { name: clang-20, comp: clang, cxx: clang++-20, image: "ubuntu:rolling", is_clang: true, ver: "20" }
+          - { name: clang-21, comp: clang, cxx: clang++-21, image: "ubuntu:rolling", is_clang: true, ver: "21" }
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          if grep -q "buster" /etc/os-release; then
+            echo "Debian Buster detected. Switching to archive repositories..."
+            echo "deb http://archive.debian.org/debian buster main contrib non-free" > /etc/apt/sources.list
+            echo "deb http://archive.debian.org/debian-security buster/updates main contrib non-free" >> /etc/apt/sources.list
+            echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99-ignore-valid-until
+          fi
+
+          apt-get update
+          apt-get install -y curl git make
+
+      - name: Set up Clang
+        if: ${{ matrix.is_clang && matrix.image == 'ubuntu:rolling' }}
+        run: |
+          if [ "${{ matrix.ver }}" -le 20 ]; then
+            apt-get install -y clang-${{ matrix.ver }}
+          else
+            apt-get install -y \
+              clang-${{ matrix.ver }} \
+              llvm-${{ matrix.ver }}-dev \
+              llvm-${{ matrix.ver }}-linker-tools \
+              lld-${{ matrix.ver }}
+          fi
+
+      - name: Download network
+        working-directory: src
+        run: make net
+
+      - name: Build avx2 binary
+        working-directory: src
+        run: |
+          export CXXFLAGS="-Werror"
+          if [ "${{ matrix.ver }}" -ge 20 ]; then
+            export LDFLAGS="-fuse-ld=lld"
+            apt install -y lld
+          fi
+          make clean
+          make -j build ARCH=x86-64-avx2 COMP=${{ matrix.comp }} COMPCXX=${{ matrix.cxx }}
+
+      - name: Smoke test
+        working-directory: src
+     import React, { useState, useCallback } from 'react';
+import { Chess } from 'chess.js';
+import { useStockfish } from '../hooks/useStockfish';
+import { Link } from 'react-router';
+import { Bot, Brain } from 'lucide-react';
+
+type Difficulty = 'beginner' | 'intermediate' | 'advanced' | 'expert' | 'master';
+
+const difficulties: Record<Difficulty, { name: string; depth: number; icon: typeof Brain }> = {
+  beginner: { name: 'مبتدئ', depth: 1, icon: Brain },
+  intermediate: { name: 'متوسط', depth: 5, icon: Brain },
+  advanced: { name: 'متقدم', depth: 10, icon: Brain },
+  expert: { name: 'خبير', depth: 15, icon: Brain },
+  master: { name: 'استاذ', depth: 20, icon: Brain },
+};
+
+export default function PlayBots() {
+  const [selectedDifficulty, setSelectedDifficulty] = useState<Difficulty | null>(null);
+  const [game] = useState(new Chess());
+  const [position, setPosition] = useState(game.fen());
+  const [isPlayerTurn, setIsPlayerTurn] = useState(true);
+  const [gameStarted, setGameStarted] = useState(false);
+  const [moveHistory, setMoveHistory] = useState<string[]>([]);
+  const [gameResult, setGameResult] = useState<string | null>(null);
+  const { analyzePosition, isReady } = useStockfish();
+
+  const makeBotMove = useCallback(async () => {
+    if (!isReady || !gameStarted || !selectedDifficulty) return;
+
+    const depth = difficulties[selectedDifficulty].depth;
+    const result = await analyzePosition(game.fen(), depth);
+
+    if (result && result.bestMove) {
+      try {
+        const move = game.move({
+          from: result.bestMove.substring(0, 2),
+          to: result.bestMove.substring(2, 4),
+          promotion: result.bestMove.length > 4 ? result.bestMove[4] : undefined,
+        });
+
+        if (move) {
+          setPosition(game.fen());
+          setMoveHistory(prev => [...prev, move.san]);
+          setIsPlayerTurn(true);
+
+          if (game.isGameOver()) {
+            if (game.isCheckmate()) {
+              setGameResult('البوت فاز! حاول مرة أخرى');
+            } else if (game.isDraw()) {
+              setGameResult('تعادل!');
+            }
+          }
+        }
+      } catch (error) {
+        console.error('Bot move error:', error);
+      }
+    }
+  }, [game, gameStarted, isReady, selectedDifficulty, analyzePosition]);
+
+  const handleMove = useCallback((sourceSquare: string, targetSquare: string | null) => {
+    if (!gameStarted || !isPlayerTurn || !targetSquare || gameResult) return false;
+
+    try {
+      const move = game.move({
+        from: sourceSquare,
+        to: targetSquare,
+        promotion: 'q',
+      });
+
+      if (move) {
+        setPosition(game.fen());
+        setMoveHistory(prev => [...prev, move.san]);
+        setIsPlayerTurn(false);
+
+        if (game.isGameOver()) {
+          if (game.isCheckmate()) {
+            setGameResult('تهانينا! لقد فزت!');
+          } else if (game.isDraw()) {
+            setGameResult('تعادل!');
+          }
+        } else {
+          setTimeout(makeBotMove, 500); // تأخير بسيط قبل حركة البوت
+        }
+
+        return true;
+      }
+    } catch (error) {
+      return false;
+    }
+    return false;
+  }, [game, gameStarted, isPlayerTurn, gameResult, makeBotMove]);
+
+  const startGame = (difficulty: Difficulty) => {
+    game.reset();
+    setSelectedDifficulty(difficulty);
+    setPosition(game.fen());
+    setIsPlayerTurn(true);
+    setGameStarted(true);
+    setMoveHistory([]);
+    setGameResult(null);
+  };
+
+  const resetGame = () => {
+    game.reset();
+    setPosition(game.fen());
+    setIsPlayerTurn(true);
+    setGameStarted(false);
+    setMoveHistory([]);
+    setGameResult(null);
+    setSelectedDifficulty(null);
+  };
+
+  if (!gameStarted || !selectedDifficulty) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
+        <header className="border-b border-slate-800 bg-slate-900/50 backdrop-blur-xl">
+          <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+            <div className="flex items-center gap-4">
+              <Link to="/" className="w-10 h-10 bg-slate-800 hover:bg-slate-700 rounded-lg flex items-center justify-center transition-all">
+                <Bot size={20} className="text-slate-300" />
+              </Link>
+              <h1 className="text-2xl font-bold text-white">اللعب ضد البوتات</h1>
+            </div>
+          </div>
+        </header>
+
+        <div className="max-w-5xl mx-auto px-6 py-12">
+          <div className="text-center mb-12">
+            <h2 className="text-3xl font-bold text-white mb-4">اختر مستوى الصعوبة</h2>
+            <p className="text-slate-400">العب ضد Stockfish بمستويات مختلفة</p>
+          </div>
+
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {Object.entries(difficulties).map(([key, diff]) => (
+              <button
+                key={key}
+                onClick={() => startGame(key as Difficulty)}
+                className="bg-slate-900/50 backdrop-blur-xl rounded-2xl border-2 border-slate-800 p-8 shadow-2xl transition-all duration-300 hover:scale-105"
+              >
+                <div className="w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
+                  <diff.icon className="text-green-400" size={32} />
+                </div>
+                <h3 className="text-2xl font-bold text-white mb-2">{diff.name}</h3>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950">
+      <header className="border-b border-slate-800 bg-slate-900/50 backdrop-blur-xl">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <button onClick={resetGame} className="w-10 h-10 bg-slate-800 hover:bg-slate-700 rounded-lg flex items-center justify-center transition-all">
+              <Bot size={20} className="text-slate-300" />
+            </button>
+            <h1 className="text-2xl font-bold text-white">ضد البوت: {difficulties[selectedDifficulty].name}</h1>
+          </div>
+        </div>
+      </header>
+
+      <div className="max-w-7xl mx-auto px-6 py-8">
+        {/* هنا يمكنك إضافة مكون لوحة الشطرنج */}
+        {/* <ChessBoard position={position} onMove={handleMove} /> */}
+        {/* إضافة معلومات اللعبة */}
+        {gameResult && <div className="text-center text-white">{gameResult}</div>}
+      </div>
+    </div>
+  );
+}    run: ./stockfish bench 16 1 6
